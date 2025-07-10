@@ -7,6 +7,8 @@
 (define-constant ERR_INVALID_ROYALTY (err u105))
 (define-constant ERR_IP_NOT_FOUND (err u106))
 (define-constant ERR_ALREADY_LICENSED (err u107))
+(define-constant ERR_TRANSFER_TO_SELF (err u108))
+(define-constant ERR_RECIPIENT_ALREADY_LICENSED (err u109))
 
 (define-map intellectual-properties
   { ip-id: uint }
@@ -204,6 +206,35 @@
   )
 )
 
+(define-public (transfer-license (license-id uint) (recipient principal))
+  (let
+    (
+      (license-data (unwrap! (map-get? licenses { license-id: license-id }) ERR_LICENSE_NOT_FOUND))
+      (ip-id (get ip-id license-data))
+      (current-licensee (get licensee license-data))
+      (existing-recipient-license (map-get? user-licenses { user: recipient, ip-id: ip-id }))
+    )
+    (asserts! (is-eq tx-sender current-licensee) ERR_NOT_AUTHORIZED)
+    (asserts! (get is-active license-data) ERR_LICENSE_EXPIRED)
+    (asserts! (<= stacks-block-height (get end-block license-data)) ERR_LICENSE_EXPIRED)
+    (asserts! (not (is-eq current-licensee recipient)) ERR_TRANSFER_TO_SELF)
+    (asserts! (is-none existing-recipient-license) ERR_RECIPIENT_ALREADY_LICENSED)
+    
+    (map-set licenses
+      { license-id: license-id }
+      (merge license-data { licensee: recipient })
+    )
+    
+    (map-delete user-licenses { user: current-licensee, ip-id: ip-id })
+    (map-set user-licenses
+      { user: recipient, ip-id: ip-id }
+      { license-id: license-id }
+    )
+    
+    (ok true)
+  )
+)
+
 (define-read-only (get-ip-details (ip-id uint))
   (map-get? intellectual-properties { ip-id: ip-id })
 )
@@ -256,4 +287,23 @@
 
 (define-read-only (get-next-license-id)
   (var-get next-license-id)
+)
+
+(define-read-only (can-transfer-license (license-id uint) (recipient principal))
+  (match (map-get? licenses { license-id: license-id })
+    license-data (let
+      (
+        (ip-id (get ip-id license-data))
+        (current-licensee (get licensee license-data))
+        (existing-recipient-license (map-get? user-licenses { user: recipient, ip-id: ip-id }))
+      )
+      (and
+        (get is-active license-data)
+        (<= stacks-block-height (get end-block license-data))
+        (not (is-eq current-licensee recipient))
+        (is-none existing-recipient-license)
+      )
+    )
+    false
+  )
 )
