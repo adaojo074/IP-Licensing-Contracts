@@ -9,6 +9,8 @@
 (define-constant ERR_ALREADY_LICENSED (err u107))
 (define-constant ERR_TRANSFER_TO_SELF (err u108))
 (define-constant ERR_RECIPIENT_ALREADY_LICENSED (err u109))
+(define-constant ERR_RENEWAL_NOT_ALLOWED (err u110))
+(define-constant ERR_TOO_EARLY_TO_RENEW (err u111))
 
 (define-map intellectual-properties
   { ip-id: uint }
@@ -19,7 +21,9 @@
     base-price: uint,
     royalty-rate: uint,
     max-duration: uint,
-    is-active: bool
+    is-active: bool,
+    renewal-discount: uint,
+    renewal-window: uint
   }
 )
 
@@ -46,7 +50,7 @@
 (define-data-var next-license-id uint u1)
 (define-data-var platform-fee-rate uint u250)
 
-(define-public (register-ip (title (string-ascii 100)) (description (string-ascii 500)) (base-price uint) (royalty-rate uint) (max-duration uint))
+(define-public (register-ip (title (string-ascii 100)) (description (string-ascii 500)) (base-price uint) (royalty-rate uint) (max-duration uint) (renewal-discount uint) (renewal-window uint))
   (let
     (
       (ip-id (var-get next-ip-id))
@@ -54,6 +58,8 @@
     (asserts! (<= royalty-rate u10000) ERR_INVALID_ROYALTY)
     (asserts! (> max-duration u0) ERR_INVALID_DURATION)
     (asserts! (> base-price u0) ERR_INSUFFICIENT_PAYMENT)
+    (asserts! (<= renewal-discount u10000) ERR_INVALID_ROYALTY)
+    (asserts! (> renewal-window u0) ERR_INVALID_DURATION)
     
     (map-set intellectual-properties
       { ip-id: ip-id }
@@ -64,7 +70,9 @@
         base-price: base-price,
         royalty-rate: royalty-rate,
         max-duration: max-duration,
-        is-active: true
+        is-active: true,
+        renewal-discount: renewal-discount,
+        renewal-window: renewal-window
       }
     )
     
@@ -235,6 +243,35 @@
   )
 )
 
+(define-public (renew-license (license-id uint) (duration uint))
+  (let
+    (
+      (license-data (unwrap! (map-get? licenses { license-id: license-id }) ERR_LICENSE_NOT_FOUND))
+      (ip-data (unwrap! (map-get? intellectual-properties { ip-id: (get ip-id license-data) }) ERR_IP_NOT_FOUND))
+      (blocks-remaining (- (get end-block license-data) stacks-block-height))
+      (renewal-cost (calculate-renewal-cost license-id duration))
+    )
+    (asserts! (is-eq tx-sender (get licensee license-data)) ERR_NOT_AUTHORIZED)
+    (asserts! (get is-active license-data) ERR_LICENSE_EXPIRED)
+    (asserts! (> duration u0) ERR_INVALID_DURATION)
+    (asserts! (<= duration (get max-duration ip-data)) ERR_INVALID_DURATION)
+    (asserts! (<= blocks-remaining (get renewal-window ip-data)) ERR_TOO_EARLY_TO_RENEW)
+    (asserts! (> (get renewal-window ip-data) u0) ERR_RENEWAL_NOT_ALLOWED)
+    
+    (try! (stx-transfer? renewal-cost tx-sender (get licensor license-data)))
+    
+    (map-set licenses
+      { license-id: license-id }
+      (merge license-data { 
+        end-block: (+ (get end-block license-data) duration),
+        total-paid: (+ (get total-paid license-data) renewal-cost)
+      })
+    )
+    
+    (ok true)
+  )
+)
+
 (define-read-only (get-ip-details (ip-id uint))
   (map-get? intellectual-properties { ip-id: ip-id })
 )
@@ -277,6 +314,22 @@
   )
 )
 
+(define-read-only (calculate-renewal-cost (license-id uint) (duration uint))
+  (match (map-get? licenses { license-id: license-id })
+    license-data (match (map-get? intellectual-properties { ip-id: (get ip-id license-data) })
+      ip-data (let
+        (
+          (base-cost (calculate-license-cost (get ip-id license-data) duration))
+          (discount-amount (/ (* base-cost (get renewal-discount ip-data)) u10000))
+        )
+        (- base-cost discount-amount)
+      )
+      u0
+    )
+    u0
+  )
+)
+
 (define-read-only (get-platform-fee-rate)
   (var-get platform-fee-rate)
 )
@@ -305,5 +358,39 @@
       )
     )
     false
+  )
+)
+
+(define-read-only (can-renew-license (license-id uint))
+  (match (map-get? licenses { license-id: license-id })
+    license-data (match (map-get? intellectual-properties { ip-id: (get ip-id license-data) })
+      ip-data (let
+        (
+          (blocks-remaining (- (get end-block license-data) stacks-block-height))
+        )
+        (and
+          (get is-active license-data)
+          (> (get renewal-window ip-data) u0)
+          (<= blocks-remaining (get renewal-window ip-data))
+        )
+      )
+      false
+    )
+    false
+  )
+)
+
+(define-read-only (get-renewal-info (license-id uint))
+  (match (map-get? licenses { license-id: license-id })
+    license-data (match (map-get? intellectual-properties { ip-id: (get ip-id license-data) })
+      ip-data (some {
+        renewal-discount: (get renewal-discount ip-data),
+        renewal-window: (get renewal-window ip-data),
+        blocks-remaining: (- (get end-block license-data) stacks-block-height),
+        can-renew: (can-renew-license license-id)
+      })
+      none
+    )
+    none
   )
 )
