@@ -11,6 +11,9 @@
 (define-constant ERR_RECIPIENT_ALREADY_LICENSED (err u109))
 (define-constant ERR_RENEWAL_NOT_ALLOWED (err u110))
 (define-constant ERR_TOO_EARLY_TO_RENEW (err u111))
+(define-constant ERR_INVALID_PERCENTAGE (err u112))
+(define-constant ERR_PERCENTAGE_TOTAL_INVALID (err u113))
+(define-constant ERR_MAX_BENEFICIARIES_EXCEEDED (err u114))
 
 (define-map intellectual-properties
   { ip-id: uint }
@@ -44,6 +47,11 @@
 (define-map user-licenses
   { user: principal, ip-id: uint }
   { license-id: uint }
+)
+
+(define-map royalty-beneficiaries
+  { ip-id: uint, beneficiary: principal }
+  { percentage: uint }
 )
 
 (define-data-var next-ip-id uint u1)
@@ -126,13 +134,14 @@
       (license-data (unwrap! (map-get? licenses { license-id: license-id }) ERR_LICENSE_NOT_FOUND))
       (platform-fee (/ (* amount (var-get platform-fee-rate)) u10000))
       (royalty-amount (- amount platform-fee))
+      (ip-id (get ip-id license-data))
     )
     (asserts! (get is-active license-data) ERR_LICENSE_EXPIRED)
     (asserts! (<= stacks-block-height (get end-block license-data)) ERR_LICENSE_EXPIRED)
     (asserts! (is-eq tx-sender (get licensee license-data)) ERR_NOT_AUTHORIZED)
     (asserts! (> amount u0) ERR_INSUFFICIENT_PAYMENT)
     
-    (try! (stx-transfer? royalty-amount tx-sender (get licensor license-data)))
+    (try! (distribute-royalty-payments ip-id royalty-amount))
     (try! (stx-transfer? platform-fee tx-sender CONTRACT_OWNER))
     
     (map-set licenses
@@ -272,6 +281,59 @@
   )
 )
 
+(define-public (set-royalty-beneficiaries (ip-id uint) (beneficiaries (list 10 { beneficiary: principal, percentage: uint })))
+  (let
+    (
+      (ip-data (unwrap! (map-get? intellectual-properties { ip-id: ip-id }) ERR_IP_NOT_FOUND))
+      (total-percentage (fold calculate-total-percentage beneficiaries u0))
+    )
+    (asserts! (is-eq tx-sender (get owner ip-data)) ERR_NOT_AUTHORIZED)
+    (asserts! (is-eq total-percentage u10000) ERR_PERCENTAGE_TOTAL_INVALID)
+    (asserts! (<= (len beneficiaries) u10) ERR_MAX_BENEFICIARIES_EXCEEDED)
+    (asserts! (validate-beneficiaries beneficiaries) ERR_INVALID_PERCENTAGE)
+    
+    (unwrap! (fold set-beneficiary-entry beneficiaries (ok ip-id)) ERR_INVALID_PERCENTAGE)
+    (ok true)
+  )
+)
+
+(define-private (calculate-total-percentage (beneficiary-data { beneficiary: principal, percentage: uint }) (current-total uint))
+  (+ current-total (get percentage beneficiary-data))
+)
+
+(define-private (validate-beneficiaries (beneficiaries (list 10 { beneficiary: principal, percentage: uint })))
+  (fold validate-single-beneficiary beneficiaries true)
+)
+
+(define-private (validate-single-beneficiary (beneficiary-data { beneficiary: principal, percentage: uint }) (is-valid bool))
+  (and is-valid (and (> (get percentage beneficiary-data) u0) (<= (get percentage beneficiary-data) u10000)))
+)
+
+(define-private (set-beneficiary-entry (beneficiary-data { beneficiary: principal, percentage: uint }) (ip-id-result (response uint uint)))
+  (match ip-id-result
+    ip-id (begin
+      (map-set royalty-beneficiaries
+        { ip-id: ip-id, beneficiary: (get beneficiary beneficiary-data) }
+        { percentage: (get percentage beneficiary-data) }
+      )
+      (ok ip-id)
+    )
+    err-val (err err-val)
+  )
+)
+
+
+
+(define-private (distribute-royalty-payments (ip-id uint) (total-amount uint))
+  (let
+    (
+      (ip-data (unwrap! (map-get? intellectual-properties { ip-id: ip-id }) ERR_IP_NOT_FOUND))
+      (owner (get owner ip-data))
+    )
+    (stx-transfer? total-amount tx-sender owner)
+  )
+)
+
 (define-read-only (get-ip-details (ip-id uint))
   (map-get? intellectual-properties { ip-id: ip-id })
 )
@@ -393,4 +455,19 @@
     )
     none
   )
+)
+
+(define-read-only (get-beneficiary-percentage (ip-id uint) (beneficiary principal))
+  (match (map-get? royalty-beneficiaries { ip-id: ip-id, beneficiary: beneficiary })
+    beneficiary-data (get percentage beneficiary-data)
+    u0
+  )
+)
+
+(define-read-only (get-beneficiary-count (ip-id uint))
+  (some u0)
+)
+
+(define-read-only (get-royalty-beneficiaries (ip-id uint))
+  (list)
 )
