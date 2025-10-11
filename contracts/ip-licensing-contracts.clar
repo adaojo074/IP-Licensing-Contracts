@@ -14,6 +14,8 @@
 (define-constant ERR_INVALID_PERCENTAGE (err u112))
 (define-constant ERR_PERCENTAGE_TOTAL_INVALID (err u113))
 (define-constant ERR_MAX_BENEFICIARIES_EXCEEDED (err u114))
+(define-constant ERR_NO_EARNINGS_AVAILABLE (err u115))
+(define-constant ERR_WITHDRAWAL_FAILED (err u116))
 
 (define-map intellectual-properties
   { ip-id: uint }
@@ -52,6 +54,11 @@
 (define-map royalty-beneficiaries
   { ip-id: uint, beneficiary: principal }
   { percentage: uint }
+)
+
+(define-map beneficiary-earnings
+  { beneficiary: principal, ip-id: uint }
+  { accumulated: uint, withdrawn: uint }
 )
 
 (define-data-var next-ip-id uint u1)
@@ -330,7 +337,69 @@
       (ip-data (unwrap! (map-get? intellectual-properties { ip-id: ip-id }) ERR_IP_NOT_FOUND))
       (owner (get owner ip-data))
     )
-    (stx-transfer? total-amount tx-sender owner)
+    (try! (stx-transfer? total-amount tx-sender (as-contract tx-sender)))
+    (accumulate-earnings-for-beneficiaries ip-id total-amount owner)
+  )
+)
+
+(define-private (accumulate-earnings-for-beneficiaries (ip-id uint) (total-amount uint) (owner principal))
+  (let
+    (
+      (owner-percentage (get-beneficiary-percentage ip-id owner))
+    )
+    (if (> owner-percentage u0)
+      (let
+        (
+          (owner-amount (/ (* total-amount owner-percentage) u10000))
+          (current-earnings (default-to { accumulated: u0, withdrawn: u0 } 
+            (map-get? beneficiary-earnings { beneficiary: owner, ip-id: ip-id })))
+        )
+        (map-set beneficiary-earnings
+          { beneficiary: owner, ip-id: ip-id }
+          { 
+            accumulated: (+ (get accumulated current-earnings) owner-amount),
+            withdrawn: (get withdrawn current-earnings)
+          }
+        )
+        (ok true)
+      )
+      (let
+        (
+          (current-earnings (default-to { accumulated: u0, withdrawn: u0 } 
+            (map-get? beneficiary-earnings { beneficiary: owner, ip-id: ip-id })))
+        )
+        (map-set beneficiary-earnings
+          { beneficiary: owner, ip-id: ip-id }
+          { 
+            accumulated: (+ (get accumulated current-earnings) total-amount),
+            withdrawn: (get withdrawn current-earnings)
+          }
+        )
+        (ok true)
+      )
+    )
+  )
+)
+
+(define-public (withdraw-earnings (ip-id uint))
+  (let
+    (
+      (earnings-data (unwrap! (map-get? beneficiary-earnings { beneficiary: tx-sender, ip-id: ip-id }) ERR_NO_EARNINGS_AVAILABLE))
+      (available-balance (- (get accumulated earnings-data) (get withdrawn earnings-data)))
+    )
+    (asserts! (> available-balance u0) ERR_NO_EARNINGS_AVAILABLE)
+    
+    (try! (as-contract (stx-transfer? available-balance tx-sender tx-sender)))
+    
+    (map-set beneficiary-earnings
+      { beneficiary: tx-sender, ip-id: ip-id }
+      { 
+        accumulated: (get accumulated earnings-data),
+        withdrawn: (+ (get withdrawn earnings-data) available-balance)
+      }
+    )
+    
+    (ok available-balance)
   )
 )
 
@@ -470,4 +539,29 @@
 
 (define-read-only (get-royalty-beneficiaries (ip-id uint))
   (list)
+)
+
+(define-read-only (get-beneficiary-earnings (beneficiary principal) (ip-id uint))
+  (map-get? beneficiary-earnings { beneficiary: beneficiary, ip-id: ip-id })
+)
+
+(define-read-only (get-available-balance (beneficiary principal) (ip-id uint))
+  (match (map-get? beneficiary-earnings { beneficiary: beneficiary, ip-id: ip-id })
+    earnings-data (- (get accumulated earnings-data) (get withdrawn earnings-data))
+    u0
+  )
+)
+
+(define-read-only (get-total-accumulated (beneficiary principal) (ip-id uint))
+  (match (map-get? beneficiary-earnings { beneficiary: beneficiary, ip-id: ip-id })
+    earnings-data (get accumulated earnings-data)
+    u0
+  )
+)
+
+(define-read-only (get-total-withdrawn (beneficiary principal) (ip-id uint))
+  (match (map-get? beneficiary-earnings { beneficiary: beneficiary, ip-id: ip-id })
+    earnings-data (get withdrawn earnings-data)
+    u0
+  )
 )
