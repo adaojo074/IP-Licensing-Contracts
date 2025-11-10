@@ -16,6 +16,7 @@
 (define-constant ERR_MAX_BENEFICIARIES_EXCEEDED (err u114))
 (define-constant ERR_NO_EARNINGS_AVAILABLE (err u115))
 (define-constant ERR_WITHDRAWAL_FAILED (err u116))
+ (define-constant ERR_METADATA_NOT_FOUND (err u117))
 
 (define-map intellectual-properties
   { ip-id: uint }
@@ -564,4 +565,42 @@
     earnings-data (get withdrawn earnings-data)
     u0
   )
+)
+
+(define-map ip-metadata
+  { ip-id: uint }
+  { uri: (string-utf8 256), version: uint }
+)
+
+(define-public (set-ip-metadata (ip-id uint) (uri (string-utf8 256)))
+  (let
+    (
+      (ip-data (unwrap! (map-get? intellectual-properties { ip-id: ip-id }) ERR_IP_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get owner ip-data)) ERR_NOT_AUTHORIZED)
+    (map-set ip-metadata
+      { ip-id: ip-id }
+      { uri: uri, version: (match (map-get? ip-metadata { ip-id: ip-id }) meta-data (+ (get version meta-data) u1) u1) }
+    )
+    (ok true)
+  )
+)
+
+(define-public (increment-ip-metadata-version (ip-id uint))
+  (let
+    (
+      (ip-data (unwrap! (map-get? intellectual-properties { ip-id: ip-id }) ERR_IP_NOT_FOUND))
+      (current (unwrap! (map-get? ip-metadata { ip-id: ip-id }) ERR_METADATA_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get owner ip-data)) ERR_NOT_AUTHORIZED)
+    (map-set ip-metadata
+      { ip-id: ip-id }
+      { uri: (get uri current), version: (+ (get version current) u1) }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-ip-metadata (ip-id uint))
+  (map-get? ip-metadata { ip-id: ip-id })
 )
